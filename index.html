@@ -17,13 +17,13 @@
   html, body { width: 100%; height: 100%; overflow: hidden; background: #000; color: #f0f0f0; font-family: Roboto, "Google Sans", system-ui, sans-serif; }
   cast-media-player { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
   #back, #back div, #back canvas, #screen, #idle { position: fixed; top: 0; left: 0; width: 100%; height: 100%; }
-  #back div { background-color: #000; opacity: 0; transition: opacity 1.2s; }
-  #back div.on { opacity: 1; }
+  #back div { background-color: #000; }
   #back canvas { opacity: .6; }
   #back div.blur::after { content: ""; position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: linear-gradient(rgba(0,0,0,.45), rgba(0,0,0,.85)); }
   #screen { display: flex; align-items: center; padding: 0 calc(var(--u) * 3); }
-  #cover { width: calc(var(--u) * 44); height: calc(var(--u) * 44); flex: none; object-fit: cover; border-radius: calc(var(--u) * 1.4); background: #15151a; display: block; }
-  #cover:not([src]) { visibility: hidden; }
+  #cover { width: calc(var(--u) * 44); height: calc(var(--u) * 44); flex: none; position: relative; border-radius: calc(var(--u) * 1.4); overflow: hidden; background: #15151a; }
+  #cover:empty { visibility: hidden; }
+  #cover img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; border-radius: calc(var(--u) * 1.4); transform-origin: 100% 100%; display: block; }
   #details { flex: 1; min-width: 0; margin-left: calc(var(--u) * 5.7); text-align: center; }
   .line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: Montserrat, Roboto, sans-serif; line-height: 1.35; }
   #title { font-size: calc(var(--u) * 2.75); font-weight: 700; }
@@ -51,7 +51,7 @@
 <body>
 <div id="back"></div>
 <main id="screen">
-  <img id="cover" alt="">
+  <div id="cover"></div>
   <div id="details">
     <div id="title" class="line"></div>
     <div id="artist" class="line"></div>
@@ -70,28 +70,56 @@ const colour = c => (/^#[0-9a-fA-F]{6}$/.test(c || "") ? c : null);
 const clock = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, t = String(s % 60).padStart(2, "0"); return h ? h + ":" + String(m).padStart(2, "0") + ":" + t : m + ":" + t; };
 const place = () => Math.min(now.duration || Infinity, now.position + (now.playing ? (performance.now() - now.at) / 1000 : 0));
 
+/* a Smart Fade or Auto DJ mix (Processed Audio): the cover and backdrop go from the old song's to the new one's evenly over all of it, as in the app */
+let fade = null;          // { secs, start, cover: "off" | "blend" | "grow", back }
+const running = new Set();
+const mixed = () => fade ? Math.max(0, Math.min(1, (performance.now() - fade.start) / 1000 / fade.secs)) : 1;
+/* brings [el], already the last child of its box, in over what is under it, then removes that; [frame] gives its look at 0 to 1 */
+function arrive(el, from, ms, frame) {
+  const clear = () => { if (el.parentNode) while (el.parentNode.firstChild !== el) el.parentNode.firstChild.remove(); };
+  if (from >= 1 || ms <= 0 || el.parentNode.firstChild === el) { clear(); return; }
+  const steps = [from, .25, 1].filter((p, i) => i !== 1 || p > from);
+  const a = el.animate(steps.map(p => Object.assign({ offset: (p - from) / (1 - from) }, frame(p))), { duration: ms, easing: "linear" });
+  running.add(a); a.onfinish = () => { running.delete(a); clear(); }; a.oncancel = () => running.delete(a);
+}
+/* the mix was cut short: the rest in 0.4 s */
+function hurry() {
+  fade = null;
+  for (const a of running) { const left = a.effect.getTiming().duration - (a.currentTime || 0); if (left > 400) a.playbackRate = left / 400; }
+}
+const dissolve = p => ({ opacity: p });
+const handover = p => ({ opacity: Math.min(1, p * 4), transform: "scale(" + (.4 + .6 * p) + ")" });
+
 /* the app's Player Backdrop (`Backdrop` and `CoverGlow` in PlayerScreens.kt): none, glow, color (Ultra Blur) or blur (Blurred Cover); the new one fades in over the old */
 const look = { mode: "glow", glow: "#35508a", cols: [] };
 const rgba = (hex, a) => "rgba(" + [1, 3, 5].map(i => parseInt(hex.substr(i, 2), 16)).join(",") + "," + a + ")";
 let painted = "";
 function backdrop() {
-  const cover = $("cover"), key = [look.mode, look.mode === "glow" ? look.glow : look.mode === "color" ? look.cols.join() : look.mode === "blur" ? cover.src : ""].join("|");
+  const cover = $("cover").lastElementChild, key = [look.mode, look.mode === "glow" ? look.glow : look.mode === "color" ? look.cols.join() : look.mode === "blur" && cover ? cover.src : ""].join("|");
   if (key === painted) return;
   const layer = document.createElement("div");
   if (look.mode === "glow") layer.style.backgroundImage = `radial-gradient(circle calc(var(--u) * 67) at calc(var(--u) * 25) 50%, ${rgba(look.glow, .85)}, ${rgba(look.glow, .4)} 50%, ${rgba(look.glow, 0)})`;
   else if (look.mode === "color" && look.cols.length) layer.style.backgroundImage = ["15% 20%", "85% 30%", "50% 95%"].map((at, i) => {
     const c = look.cols[i % look.cols.length]; return `radial-gradient(circle 75vw at ${at}, ${rgba(c, .55)}, ${rgba(c, 0)})`; }).reverse().join(",");
   else if (look.mode === "blur") {
-    if (!cover.naturalWidth) return;
+    if (!cover) return;
     // blurred once, small, and stretched: a full-screen CSS blur is too much for a Chromecast
     const c = document.createElement("canvas"); c.width = 192; c.height = 108; const g = c.getContext("2d"), w = 192 * 1.08;
     g.filter = "blur(5.2px)"; g.drawImage(cover, (192 - w) / 2, (108 - w) / 2, w, w);
     layer.className = "blur"; layer.append(c);
   }
   painted = key;
-  const back = $("back"); back.append(layer); layer.offsetWidth;          // laid out once, so the fade runs
-  layer.classList.add("on");
-  setTimeout(() => { while (back.firstChild && back.firstChild !== layer && back.contains(layer)) back.firstChild.remove(); }, 1300);
+  $("back").append(layer);
+  const at = mixed();
+  if (fade && fade.back && at < 1) arrive(layer, at, (1 - at) * fade.secs * 1000, dissolve); else arrive(layer, 0, 1200, dissolve);
+}
+
+/* a new cover, once it is loaded */
+function art(img) {
+  $("cover").append(img);
+  const at = mixed();
+  if (fade && fade.cover !== "off") arrive(img, at, (1 - at) * fade.secs * 1000, fade.cover === "grow" ? handover : dissolve); else arrive(img, 1, 0);
+  backdrop();
 }
 
 function receive(m) {
@@ -99,6 +127,7 @@ function receive(m) {
   const style = document.documentElement.style;
   if (m.t === "song") {
     document.body.classList.add("playing");
+    fade = m.fade && m.fade.secs > 0 ? { secs: m.fade.secs, start: performance.now() - (m.fade.at || 0) * 1000, cover: m.fade.cover || "off", back: !!m.fade.back } : null;
     $("title").textContent = m.title || ""; $("artist").textContent = m.artist || "";
     $("pill").textContent = m.format || "";
     $("pill").style.color = colour(m.formatColor) || "";
@@ -109,12 +138,17 @@ function receive(m) {
     now.duration = m.duration || 0; now.position = 0; now.at = performance.now(); now.peaks = null;
     upNext("", "");
   } else if (m.t === "art") {
-    if (typeof m.data === "string" && m.data.startsWith("data:image/")) { $("cover").onload = backdrop; $("cover").src = m.data; }
+    if (typeof m.data === "string" && m.data.startsWith("data:image/")) {
+      const last = $("cover").lastElementChild;
+      if (last && last.src === m.data) return;          // the same song told again
+      const img = new Image(); img.alt = ""; img.onload = () => art(img); img.src = m.data;
+    }
   } else if (m.t === "wave") {
     now.peaks = Array.isArray(m.peaks) && m.peaks.length > 1 ? m.peaks.map(v => Math.max(0, Math.min(100, v)) / 100) : null;
   } else if (m.t === "place") {
     now.position = m.position || 0; now.duration = m.duration || now.duration; now.playing = !!m.playing; now.at = performance.now();
-  } else if (m.t === "next") upNext(m.title, m.artist);
+  } else if (m.t === "fadeEnd") hurry();
+  else if (m.t === "next") upNext(m.title, m.artist);
 }
 
 /* Up Next, as on the app's full player: a line too long for its place waits 5 s, then moves to its end and back */
