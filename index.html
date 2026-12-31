@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AudioLux</title>
+<!--
+  AudioLux's Chromecast screen: the app's full player with Black with Cover Glow. A Google Cast "custom Web Receiver": host this one file on
+  HTTPS and register its address (docs/CAST_RECEIVER.md). It holds no server address, login or music; the app on the phone or tablet sends it the
+  song, cover and colours while casting. Open it with ?demo to see the layout in a browser.
+-->
+<style>
+  :root { --accent: #3aa0ff; --artist: #3aa0ff; --glow: #35508a; --u: min(1vw, 1.7778vh); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #000; color: #f0f0f0;
+    font-family: Montserrat, "Google Sans", Roboto, system-ui, sans-serif; }
+  cast-media-player { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  #screen { position: fixed; inset: 0; display: flex; align-items: center; padding: 0 calc(var(--u) * 5); gap: calc(var(--u) * 5.5); }
+  #glow { position: fixed; inset: 0; pointer-events: none; transition: background 1.2s;
+    background: radial-gradient(circle at 26% 50%, color-mix(in srgb, var(--glow) 85%, transparent) 0, color-mix(in srgb, var(--glow) 42%, transparent) 24%, transparent 55%); }
+  #coverbox { position: relative; width: calc(var(--u) * 40); height: calc(var(--u) * 40); flex: none; }
+  #cover { width: 100%; height: 100%; object-fit: cover; border-radius: calc(var(--u) * 1.1); background: #15151a; display: block; }
+  #cover:not([src]) { visibility: hidden; }
+  #details { position: relative; flex: 1; min-width: 0; text-align: center; }
+  .line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #title { font-size: calc(var(--u) * 3.4); font-weight: 700; line-height: 1.25; }
+  #artist { font-size: calc(var(--u) * 2.35); font-weight: 600; color: var(--artist); margin-top: calc(var(--u) * 0.9); }
+  #album { font-size: calc(var(--u) * 1.5); color: #9a9aa2; margin-top: calc(var(--u) * 0.9); }
+  .ends { display: flex; justify-content: space-between; margin-top: calc(var(--u) * 3.2); }
+  .col { width: calc(var(--u) * 6); display: flex; justify-content: center; align-items: center; height: calc(var(--u) * 3); }
+  .col svg { width: calc(var(--u) * 2.4); height: calc(var(--u) * 2.4); }
+  #chain { color: #ffe066; filter: drop-shadow(0 0 calc(var(--u) * 0.8) #ffd43b); }
+  #heart { color: #e5484d; visibility: hidden; }
+  #seek { display: flex; align-items: center; margin-top: calc(var(--u) * 0.6); }
+  .time { width: calc(var(--u) * 6); text-align: center; font-size: calc(var(--u) * 1.4); color: #b4b4bc; font-variant-numeric: tabular-nums; }
+  #wave { flex: 1; height: calc(var(--u) * 6); display: block; min-width: 0; }
+  #pill { display: inline-block; margin-top: calc(var(--u) * 2.6); padding: calc(var(--u) * 0.55) calc(var(--u) * 1.2); border-radius: 99px;
+    font-size: calc(var(--u) * 1.05); font-weight: 600; background: linear-gradient(rgba(255,255,255,.22), rgba(255,255,255,.06));
+    border: 1px solid rgba(255,255,255,.3); box-shadow: 0 6px 14px rgba(0,0,0,.35); color: var(--accent); }
+  #pill:empty { visibility: hidden; }
+  #buttons { display: flex; justify-content: center; align-items: center; gap: calc(var(--u) * 3); margin-top: calc(var(--u) * 3); }
+  #buttons svg { width: calc(var(--u) * 2.3); height: calc(var(--u) * 2.3); fill: none; stroke: #f0f0f0; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+  .disc { display: flex; align-items: center; justify-content: center; width: calc(var(--u) * 4.2); height: calc(var(--u) * 4.2); border-radius: 50%; }
+  .disc.on { background: rgba(255,255,255,.14); }
+  #play { width: calc(var(--u) * 6.4); height: calc(var(--u) * 6.4); background: linear-gradient(rgba(255,255,255,.2), rgba(255,255,255,.05)); border: 1px solid rgba(255,255,255,.35); }
+  #play svg { fill: #f0f0f0; stroke: none; width: calc(var(--u) * 2.8); height: calc(var(--u) * 2.8); }
+  #idle { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font-size: calc(var(--u) * 3); color: #8a8a92; background: #000; }
+  body.playing #idle { display: none; }
+</style>
+</head>
+<body>
+<div id="glow"></div>
+<main id="screen">
+  <div id="coverbox"><img id="cover" alt=""></div>
+  <div id="details">
+    <div id="title" class="line"></div>
+    <div id="artist" class="line"></div>
+    <div id="album" class="line"></div>
+    <div class="ends">
+      <div class="col"><svg id="chain" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13h4l3-8 5 15 3-7h5"/></svg></div>
+      <div class="col"><svg id="heart" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21C5 15.5 2 12.3 2 8.4 2 5.4 4.4 3 7.3 3c1.9 0 3.600 1 4.7 2.600C13.100 4 14.800 3 16.7 3 19.600 3 22 5.400 22 8.400c0 3.900-3 7.100-10 12.600z"/></svg></div>
+    </div>
+    <div id="seek"><div class="time" id="played">0:00</div><canvas id="wave"></canvas><div class="time" id="total">0:00</div></div>
+    <div><span id="pill"></span></div>
+    <div id="buttons">
+      <span class="disc" id="shuffle"><svg viewBox="0 0 24 24"><path d="M3 7h3c5 0 7 10 12 10h3M3 17h3c2 0 3.500-1.500 4.800-3.500M14 9.500C15.200 8 16.400 7 18 7h3M18 4l3 3-3 3M18 14l3 3-3 3"/></svg></span>
+      <span class="disc"><svg viewBox="0 0 24 24"><path d="M5 5v14M19 5L8 12l11 7z"/></svg></span>
+      <span class="disc" id="play"><svg viewBox="0 0 24 24"><path id="playicon" d="M7 5h3.500v14H7zM13.500 5H17v14h-3.500z"/></svg></span>
+      <span class="disc"><svg viewBox="0 0 24 24"><path d="M19 5v14M5 5l11 7-11 7z"/></svg></span>
+      <span class="disc" id="repeat"><svg viewBox="0 0 24 24"><path d="M17 3l3 3-3 3M4 11V9a3 3 0 013-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 01-3 3H4"/></svg></span>
+    </div>
+  </div>
+</main>
+<div id="idle">AudioLux</div>
+<script>
+"use strict";
+const NS = "urn:x-cast:com.daveybauer.audiolux";
+const $ = id => document.getElementById(id);
+const now = { position: 0, duration: 0, playing: false, at: performance.now(), peaks: null };
+const colour = c => (/^#[0-9a-fA-F]{6}$/.test(c || "") ? c : null);
+const clock = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, t = String(s % 60).padStart(2, "0"); return h ? h + ":" + String(m).padStart(2, "0") + ":" + t : m + ":" + t; };
+const place = () => Math.min(now.duration || Infinity, now.position + (now.playing ? (performance.now() - now.at) / 1000 : 0));
+
+function receive(m) {
+  if (!m || typeof m !== "object") return;
+  const style = document.documentElement.style;
+  if (m.t === "song") {
+    document.body.classList.add("playing");
+    $("title").textContent = m.title || ""; $("artist").textContent = m.artist || ""; $("album").textContent = m.album || "";
+    $("pill").textContent = m.format || "";
+    $("pill").style.color = colour(m.formatColor) || "";
+    $("heart").style.visibility = m.starred ? "visible" : "hidden";
+    $("shuffle").classList.toggle("on", !!m.shuffle);
+    $("repeat").classList.toggle("on", !!m.repeat && m.repeat !== "off");
+    for (const [name, value] of [["--accent", m.accent], ["--artist", m.artistColor], ["--glow", m.glow]]) if (colour(value)) style.setProperty(name, value);
+    now.duration = m.duration || 0; now.position = 0; now.at = performance.now(); now.peaks = null;
+    $("cover").removeAttribute("src");
+  } else if (m.t === "art") {
+    if (typeof m.data === "string" && m.data.startsWith("data:image/")) $("cover").src = m.data;
+  } else if (m.t === "wave") {
+    now.peaks = Array.isArray(m.peaks) && m.peaks.length > 1 ? m.peaks.map(v => Math.max(0, Math.min(100, v)) / 100) : null;
+  } else if (m.t === "place") {
+    now.position = m.position || 0; now.duration = m.duration || now.duration; now.playing = !!m.playing; now.at = performance.now();
+    $("playicon").setAttribute("d", now.playing ? "M7 5h3.500v14H7zM13.500 5H17v14h-3.500z" : "M8 5l11 7-11 7z");
+  }
+}
+
+/* the seek bar: the song's waveform when the app sends one, else the thin line; played part in the accent, a white playhead on the waveform */
+function draw() {
+  const c = $("wave"), w = Math.round(c.clientWidth * devicePixelRatio), h = Math.round(c.clientHeight * devicePixelRatio);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const g = c.getContext("2d"), mid = h / 2, at = place(), head = now.duration > 0 ? w * at / now.duration : 0;
+  const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+  g.clearRect(0, 0, w, h);
+  const part = (from, to, fill, alpha) => {
+    g.save(); g.beginPath(); g.rect(from, 0, Math.max(0, to - from), h); g.clip(); g.fillStyle = fill; g.globalAlpha = alpha;
+    if (now.peaks) {
+      const p = now.peaks, x = i => i * w / (p.length - 1), y = v => Math.max(1, v * h * 0.48);
+      g.beginPath(); g.moveTo(0, mid - y(p[0]));
+      for (let i = 1; i < p.length; i++) g.lineTo(x(i), mid - y(p[i]));
+      for (let i = p.length - 1; i >= 0; i--) g.lineTo(x(i), mid + y(p[i]));
+      g.closePath(); g.fill();
+    } else { const t = h * (fill === accent && alpha === 1 ? 0.08 : 0.04); g.fillRect(0, mid - t / 2, w, t); }
+    g.restore();
+  };
+  part(head, w, now.peaks ? accent : "#ffffff", now.peaks ? 0.5 : 0.3);
+  part(0, head, accent, 1);
+  if (now.peaks) { g.fillStyle = "#fff"; g.fillRect(head - devicePixelRatio, mid - h * 0.46, 2 * devicePixelRatio, h * 0.92); }
+  $("played").textContent = clock(at); $("total").textContent = clock(now.duration);
+}
+setInterval(draw, 250);
+
+if (location.search.includes("demo")) {
+  receive({ t: "song", title: "The Middle", artist: "Jimmy Eat World", album: "Bleed American", format: "FLAC · 192 kHz / 24-bit", formatColor: "#d9e34a",
+    duration: 167, accent: "#5893e2", artistColor: "#5893e2", glow: "#869bb7", starred: true, shuffle: true, repeat: "off" });
+  const art = document.createElement("canvas"); art.width = art.height = 600; const a = art.getContext("2d");
+  a.fillStyle = "#7f9cc4"; a.fillRect(0, 0, 600, 600); a.fillStyle = "#8a4c3d"; a.fillRect(210, 230, 180, 300); a.fillStyle = "#c0392b"; a.fillRect(40, 500, 520, 50);
+  receive({ t: "art", data: art.toDataURL("image/jpeg") });
+  receive({ t: "wave", peaks: Array.from({ length: 240 }, (_, i) => 25 + 55 * Math.abs(Math.sin(i / 9) * Math.cos(i / 23)) + (i % 7) * 2) });
+  receive({ t: "place", position: 37, duration: 167, playing: false });
+  draw();
+} else {
+  const script = document.createElement("script");
+  script.src = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";          // Google's receiver library: required of every receiver
+  script.onload = () => {
+    document.body.appendChild(document.createElement("cast-media-player"));
+    const context = cast.framework.CastReceiverContext.getInstance();
+    context.addCustomMessageListener(NS, event => receive(event.data));
+    const options = new cast.framework.CastReceiverOptions();
+    options.customNamespaces = { [NS]: cast.framework.system.MessageType.JSON };
+    context.start(options);
+  };
+  document.head.appendChild(script);
+}
+</script>
+</body>
+</html>
