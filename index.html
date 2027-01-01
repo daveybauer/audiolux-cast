@@ -95,7 +95,7 @@ const look = { mode: "glow", glow: "#35508a", cols: [] };
 const rgba = (hex, a) => "rgba(" + [1, 3, 5].map(i => parseInt(hex.substr(i, 2), 16)).join(",") + "," + a + ")";
 let painted = "";
 function backdrop() {
-  const cover = $("cover").lastElementChild, key = [look.mode, look.mode === "glow" ? look.glow : look.mode === "color" ? look.cols.join() : look.mode === "blur" && cover ? cover.src : ""].join("|");
+  const cover = $("cover").lastElementChild, key = [look.mode, look.mode === "glow" ? look.glow : look.mode === "color" ? look.cols.join() : look.mode === "blur" && cover ? cover.small : ""].join("|");
   if (key === painted) return;
   const layer = document.createElement("div");
   if (look.mode === "glow") layer.style.backgroundImage = `radial-gradient(circle calc(var(--u) * 67) at calc(var(--u) * 25) 50%, ${rgba(look.glow, .85)}, ${rgba(look.glow, .4)} 50%, ${rgba(look.glow, 0)})`;
@@ -104,8 +104,8 @@ function backdrop() {
   else if (look.mode === "blur") {
     if (!cover) return;
     // blurred once, small, and stretched: a full-screen CSS blur is too much for a Chromecast
-    const c = document.createElement("canvas"); c.width = 192; c.height = 108; const g = c.getContext("2d"), w = 192 * 1.08;
-    g.filter = "blur(5.2px)"; g.drawImage(cover, (192 - w) / 2, (108 - w) / 2, w, w);
+    const c = document.createElement("canvas"); c.width = 640; c.height = 360; const g = c.getContext("2d"), w = 640 * 1.08;
+    g.filter = "blur(18px)"; g.drawImage(cover, (640 - w) / 2, (360 - w) / 2, w, w);
     layer.className = "blur"; layer.append(c);
   }
   painted = key;
@@ -114,6 +114,7 @@ function backdrop() {
   if (fade && fade.back && at < 1) arrive(layer, at, (1 - at) * fade.secs * 1000, dissolve); else arrive(layer, 0, 1200, dissolve);
 }
 
+let latest = null, parts = [];          // the newest cover, and the parts of its sharp picture so far
 /* a new cover, once it is loaded */
 function art(img) {
   $("cover").append(img);
@@ -136,13 +137,22 @@ function receive(m) {
     look.mode = m.backdrop || "glow"; look.glow = colour(m.glow) || look.glow; look.cols = (Array.isArray(m.cols) ? m.cols : []).filter(colour);
     if (look.mode !== "blur") backdrop();          // the blurred one waits for the cover
     now.duration = m.duration || 0; now.position = 0; now.at = performance.now(); now.peaks = null;
-    upNext("", "");
+    parts = []; upNext("", "");
   } else if (m.t === "art") {
     if (typeof m.data === "string" && m.data.startsWith("data:image/")) {
-      const last = $("cover").lastElementChild;
-      if (last && last.src === m.data) return;          // the same song told again
-      const img = new Image(); img.alt = ""; img.onload = () => art(img); img.src = m.data;
+      if (latest && latest.small === m.data) return;          // the same song told again
+      const img = latest = new Image(); img.alt = ""; img.small = m.data; img.onload = () => { img.onload = null; art(img); }; img.src = m.data;
     }
+  } else if (m.t === "sharp") {          // the same cover in full, in parts: it takes the small one's place, also in the middle of a fade
+    if (!latest || !(m.of > 0 && m.of <= 64 && m.part >= 0 && m.part < m.of) || !/^[A-Za-z0-9+/=]+$/.test(m.data)) return;
+    if (m.part === 0) parts = [];
+    parts[m.part] = m.data;
+    for (let i = 0; i < m.of; i++) if (!parts[i]) return;
+    const img = latest, big = new Image(), data = "data:image/jpeg;base64," + parts.join("");
+    parts = [];
+    if (img.sharp === data) return;
+    big.onload = () => { img.sharp = data; img.src = data; };
+    big.src = data;
   } else if (m.t === "wave") {
     now.peaks = Array.isArray(m.peaks) && m.peaks.length > 1 ? m.peaks.map(v => Math.max(0, Math.min(100, v)) / 100) : null;
   } else if (m.t === "place") {
